@@ -41,9 +41,13 @@ class WorkoutController
         return new ApiResult($reports->week($r->user())->with(TrainingReports::DETAILS)->get());
     }
 
-    public function show(Request $r, string $id)
+    public function show(Request $r, string $id, WorkoutLedger $ledger)
     {
-        return new ApiResult($r->user()->workoutSessions()->with(TrainingReports::DETAILS)->findOrFail($id));
+        $ledger->reconcile($r->user());
+        $session = $r->user()->workoutSessions()->with(TrainingReports::DETAILS)->findOrFail($id);
+        $ledger->preview($r->user(), $session);
+
+        return new ApiResult($session);
     }
 
     public function start(Request $r, string $id, WorkoutLedger $ledger)

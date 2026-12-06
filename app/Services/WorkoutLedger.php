@@ -32,9 +32,14 @@ class WorkoutLedger
             if ($session->status === 'in_progress') {
                 return $session;
             }
+            if ($session->status === 'missed' && $session->kind !== 'rest') {
+                $session->recovery_started_at = now();
+            }
             $this->assertPlayable($session);
-            $this->snapshotAdjustments($user->fresh(), $session);
-            $session->forceFill(['status' => 'in_progress', 'started_at' => now()])->save();
+            foreach ($this->adjustments($user->fresh(), $session) as [$item, $application]) {
+                $item->workoutPenaltyApplication()->save($application);
+            }
+            $session->forceFill(['status' => 'in_progress', 'started_at' => $session->started_at ?? now()])->save();
 
             return $session;
         }, 3);
@@ -55,7 +60,10 @@ class WorkoutLedger
             }
             $session->forceFill(['status' => 'completed', 'finished_at' => now()])->save();
             $oldest = $user->penalties()->where('status', 'pending')
-                ->whereDate('missed_on', '<', $session->scheduled_date)
+                ->when($session->recovery_started_at,
+                    fn ($q) => $q->where('origin_session_id', $session->id),
+                    fn ($q) => $q->whereDate('missed_on', '<', $session->scheduled_date)
+                        ->whereNotIn('origin_session_id', $user->workoutSessions()->whereNotNull('recovery_started_at')->select('id')))
                 ->orderBy('missed_on')->orderBy('activated_at')->orderBy('id')->lockForUpdate()->first();
             if ($oldest) {
                 $oldest->forceFill(['status' => 'resolved', 'resolved_at' => now(), 'resolved_session_id' => $session->id])->save();
@@ -71,6 +79,9 @@ class WorkoutLedger
 
     private function assertPlayable(WorkoutSession $session): void
     {
+        if ($session->recovery_started_at && in_array($session->status, ['missed', 'in_progress'], true) && $session->kind !== 'rest') {
+            return;
+        }
         if ($session->kind === 'rest' || ! in_array($session->status, ['scheduled', 'in_progress'], true)
             || $session->scheduled_date->toDateString() > now($session->timezone)->toDateString()
             || $session->cutoff_at->isPast()) {
@@ -81,7 +92,7 @@ class WorkoutLedger
     private function expireDue(User $user): void
     {
         $due = $user->workoutSessions()->whereIn('status', ['scheduled', 'in_progress'])
-            ->where('kind', '<>', 'rest')->where('cutoff_at', '<=', now())->orderBy('cutoff_at')->lockForUpdate()->get();
+            ->whereNull('recovery_started_at')->where('kind', '<>', 'rest')->where('cutoff_at', '<=', now())->orderBy('cutoff_at')->lockForUpdate()->get();
         foreach ($due as $session) {
             $session->status = 'missed';
             $session->save();
@@ -104,9 +115,19 @@ class WorkoutLedger
         ]));
     }
 
-    private function snapshotAdjustments(User $user, WorkoutSession $session): void
+    public function preview(User $user, WorkoutSession $session): void
     {
-        $pending = $user->penalties()->where('status', 'pending')->count();
+        if ($session->status === 'missed') {
+            foreach ($this->adjustments($user, $session) as [$item, $application]) {
+                $item->setRelation('workoutPenaltyApplication', $application);
+            }
+        }
+    }
+
+    private function adjustments(User $user, WorkoutSession $session): iterable
+    {
+        $pending = $user->penalties()->where('status', 'pending')
+            ->when($session->status === 'missed', fn ($q) => $q->where('origin_session_id', $session->id))->count();
         if (! $pending) {
             return;
         }
@@ -114,7 +135,11 @@ class WorkoutLedger
         $preferences = $user->userPreference;
         $level = $user->userProfile?->level;
         $restricted = $user->userHealthConstraints()->exists() || $preferences?->recovery;
-        foreach ($session->workoutExercises()->with('exercise')->get() as $item) {
+        $session->loadMissing('workoutExercises.exercise', 'workoutExercises.workoutPenaltyApplication');
+        foreach ($session->workoutExercises as $item) {
+            if ($item->workoutPenaltyApplication) {
+                continue;
+            }
             $exercise = $item->exercise;
             $original = array_merge($item->prescription, ['base_reps' => $item->base_reps, 'sets' => $item->sets,
                 'load_kg' => $item->load_kg, 'duration_seconds' => $item->duration_seconds, 'distance_m' => $item->distance_m, 'rest_seconds' => $item->rest_seconds]);
@@ -122,7 +147,7 @@ class WorkoutLedger
             $reason = 'disabled';
             if ($rule->active && $rule->adjustments_enabled && $preferences?->penalty_adjustments) {
                 $reason = 'ineligible';
-                if (! $restricted && $exercise->active && $exercise->measurement === 'reps' && $exercise->penalty_eligible && $item->base_reps) {
+                if (! $restricted && $exercise->active && ($item->prescription['measurement'] ?? $exercise->measurement) === 'reps' && $exercise->measurement === 'reps' && $exercise->penalty_eligible && $item->base_reps) {
                     $limit = $exercise->rep_limits[$level] ?? 0;
                     $requested = $pending * $rule->increment_reps;
                     $extra = min($requested, $rule->max_extra_reps, $preferences->max_extra_reps,
@@ -131,10 +156,10 @@ class WorkoutLedger
                     $reason = $extra < $requested ? 'capped' : 'applied';
                 }
             }
-            $item->workoutPenaltyApplication()->save((new WorkoutPenaltyApplication)->forceFill([
+            yield [$item, (new WorkoutPenaltyApplication)->forceFill([
                 'rule_id' => $rule->id, 'pending_count' => $pending, 'original' => $original,
                 'applied' => $applied, 'reason' => $reason,
-            ]));
+            ])];
         }
     }
 }

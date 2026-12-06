@@ -19,6 +19,7 @@ class WorkoutSession extends Model
         return [
             'scheduled_date' => 'immutable_date',
             'cutoff_at' => 'immutable_datetime',
+            'recovery_started_at' => 'immutable_datetime',
             'started_at' => 'immutable_datetime',
             'finished_at' => 'immutable_datetime',
         ];

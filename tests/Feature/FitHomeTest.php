@@ -664,3 +664,44 @@ it('preserva el ajuste por penalización y las series de otra asignación', func
         ->and($first->fresh()->workoutPenaltyApplication->getAttributes())->toBe($adjustment)
         ->and($this->user->penalties()->where('status', 'pending')->count())->toBe(1);
 });
+
+it('recupera la jornada original, preserva series y liquida solamente su deuda una vez', function (bool $adjust) {
+    $user = $this->user;
+    $first = fitSession($this->plan, 2);
+    $other = fitSession($this->plan, 1);
+    $today = fitSession($this->plan, 0);
+    DB::table('user_profiles')->insert(['user_id' => $user->id]);
+    DB::table('user_preferences')->insert(['user_id' => $user->id, 'max_extra_reps' => 5, 'penalty_adjustments' => true]);
+    PenaltyRule::where('slug', 'daily-missed-v1')->update(['increment_reps' => 5, 'max_extra_reps' => 5, 'adjustments_enabled' => $adjust]);
+    $exercise = Exercise::where('slug', 'sentadilla')->sole();
+    $exercise->forceFill(['rep_limits' => ['beginner' => 15]])->save();
+    $item = $first->workoutExercises()->save((new WorkoutExercise)->forceFill([
+        'exercise_id' => $exercise->id, 'position' => 1, 'sets' => 2, 'base_reps' => 10, 'prescription' => ['measurement' => 'reps'],
+    ]));
+    $headers = ['X-Guest-Id' => $user->public_id, 'Authorization' => 'Bearer '.app(GuestIdentity::class)->issue($user)];
+    $url = '/api/v1/workouts/'.$first->id;
+    $goal = $adjust ? 15 : 10;
+    $this->getJson($url, $headers)->assertOk()->assertJsonPath('data.workout_exercises.0.workout_penalty_application.applied.base_reps', $goal);
+    expect($item->workoutPenaltyApplication()->count())->toBe(0);
+    $this->postJson($url.'/start', [], $headers)->assertOk();
+    $set = ['workout_exercise_id' => $item->id, 'set_number' => 1, 'reps' => $goal];
+    $this->postJson($url.'/sets', $set, $headers)->assertSuccessful();
+    $this->postJson($url.'/complete', [], $headers)->assertStatus(409);
+    $this->ledger->reconcile($user);
+    $this->postJson($url.'/start', [], $headers)->assertOk()->assertJsonCount(1, 'data.workout_exercises.0.exercise_set_logs')
+        ->assertJsonPath('data.workout_exercises.0.workout_penalty_application.applied.base_reps', $goal);
+    $this->getJson($url.'/progress', $headers)->assertOk()->assertJsonPath('data.completed_sets', 1);
+    expect($user->penalties()->where('status', 'pending')->count())->toBe(2);
+    $set['set_number'] = 2;
+    $this->postJson($url.'/sets', $set, $headers)->assertSuccessful();
+    foreach ([1, 2] as $attempt) {
+        $this->postJson($url.'/complete', [], $headers)->assertOk();
+    }
+    $dashboard = $this->getJson('/api/v1/dashboard', $headers)->assertOk();
+    $dashboard->assertJsonPath('data.pending_penalties', 1)->assertJsonPath('data.today.id', $today->id)
+        ->assertJsonPath('data.today.status', 'scheduled')->assertJsonCount(1, 'data.recoveries')->assertJsonPath('data.recoveries.0.id', $other->id);
+    expect($first->fresh()->scheduled_date->equalTo($first->scheduled_date))->toBeTrue()
+        ->and($first->fresh()->recovery_started_at)->not->toBeNull()
+        ->and($first->penaltyOriginSession->resolved_session_id)->toBe($first->id)
+        ->and($item->workoutPenaltyApplication()->count())->toBe(1);
+})->with([true, false]);

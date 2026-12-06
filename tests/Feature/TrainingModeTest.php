@@ -283,7 +283,7 @@ it('aplica y revierte la migración conservando registros existentes', function 
     $session = modeSession($plan);
     modeItem($session, 'press-sentado');
 
-    $this->artisan('migrate:rollback', ['--step' => 1])->assertSuccessful();
+    $this->artisan('migrate:rollback', ['--path' => 'database/migrations/2026_11_18_000000_add_training_mode.php'])->assertSuccessful();
     expect(Schema::hasColumn('user_preferences', 'training_mode'))->toBeFalse()
         ->and(Schema::hasColumn('training_plans', 'training_mode'))->toBeFalse();
 

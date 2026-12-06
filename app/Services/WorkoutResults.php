@@ -19,7 +19,7 @@ class WorkoutResults
         return DB::transaction(function () use ($user, $sessionId, $data, $setId) {
             User::whereKey($user->id)->lockForUpdate()->firstOrFail();
             $session = $user->workoutSessions()->lockForUpdate()->findOrFail($sessionId);
-            if ($session->status !== 'in_progress' || $session->cutoff_at->isPast()) {
+            if ($session->status !== 'in_progress' || (! $session->recovery_started_at && $session->cutoff_at->isPast())) {
                 throw new DomainException('Jornada cerrada o sin iniciar.');
             }
             $item = $session->workoutExercises()->findOrFail($data['workout_exercise_id']);

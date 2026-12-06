@@ -26,7 +26,7 @@ class WorkoutReplacement
                 return json_decode($prior->result, true, flags: JSON_THROW_ON_ERROR);
             }
             $item = $session->workoutExercises()->lockForUpdate()->findOrFail($assignmentId);
-            if ($session->status !== 'in_progress' || $session->cutoff_at->isPast()) {
+            if ($session->status !== 'in_progress' || (! $session->recovery_started_at && $session->cutoff_at->isPast())) {
                 throw new DomainException('La sesión debe estar en curso.');
             }
             if ($session->replacements_used >= 3) {
