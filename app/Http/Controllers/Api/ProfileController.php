@@ -59,11 +59,17 @@ class ProfileController
 
     public function preferences(Request $r)
     {
-        return new ApiResult($r->user()->userPreference ?? ['training_difficulty' => 'intermediate', 'training_mode' => null]);
+        $preferences = $r->user()->userPreference?->toArray() ?? ['training_difficulty' => 'intermediate', 'training_mode' => null];
+        $preferences['settings'] = (object) ($preferences['settings'] ?? []);
+
+        return new ApiResult($preferences);
     }
 
     public function savePreferences(PreferenceRequest $r, ProfileEditor $editor)
     {
-        return new ApiResult($editor->preferences($r->user(), $r->validated()));
+        $editor->preferences($r->user(), $r->validated());
+        $r->user()->unsetRelation('userPreference');
+
+        return $this->preferences($r);
     }
 }
