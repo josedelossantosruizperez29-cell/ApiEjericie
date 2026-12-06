@@ -44,7 +44,12 @@ class ProfileController
 
     public function onboarding(Request $r)
     {
-        return new ApiResult($r->user()->userOnboarding);
+        $onboarding = $r->user()->userOnboarding;
+        if ($onboarding) {
+            $onboarding->setAttribute('training_mode', $r->user()->userPreference?->training_mode);
+        }
+
+        return new ApiResult($onboarding);
     }
 
     public function onboard(ProfileRequest $r, ProfileEditor $editor)
